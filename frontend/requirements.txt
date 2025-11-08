@@ -1,0 +1,8 @@
+streamlit
+pandas
+matplotlib
+xarray
+cfgrib
+numpy
+scipy
+seaborn
