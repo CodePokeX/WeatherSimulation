@@ -1,47 +1,54 @@
-import cfgrib
-import xarray as xr
-import numpy as np
 import pandas as pd
+import numpy as np
 from scipy.interpolate import griddata
 
-# --- Load GRIB file ---
-ds = xr.open_dataset("data/weather_data.grib", engine="cfgrib")
+# --- Load the 100x100 dataset ---
+data = pd.read_csv("data/weather_data.csv")
+T = data["T"].values.reshape(100, 100)
+q = data["q"].values.reshape(100, 100)
+u = data["u"].values.reshape(100, 100)
+v = data["v"].values.reshape(100, 100)
 
-# --- Choose variables (temperature 2m, u10, v10) ---
-T = ds["t2m"].isel(time=0).values   # shape ~81x81
-u = ds["u10"].isel(time=0).values
-v = ds["v10"].isel(time=0).values
-
-# Initialize rainfall to zeros
-R = np.zeros_like(T)
-
-# --- Original grid ---
-lat = ds.latitude.values
-lon = ds.longitude.values
-lon2d, lat2d = np.meshgrid(lon, lat)
-
-# --- Target 100x100 grid ---
+# --- Original grid coordinates (normalized 0-1) ---
 Nx, Ny = 100, 100
-lat_new = np.linspace(lat.min(), lat.max(), Nx)
-lon_new = np.linspace(lon.min(), lon.max(), Ny)
-lon_new2d, lat_new2d = np.meshgrid(lon_new, lat_new)
+x = np.linspace(0, 1, Nx)
+y = np.linspace(0, 1, Ny)
+xx, yy = np.meshgrid(x, y)
+points = np.column_stack((xx.ravel(), yy.ravel()))
 
-# --- Interpolation function ---
-def interp_2d(var):
-    points = np.column_stack((lon2d.flatten(), lat2d.flatten()))
-    values = var.flatten()
-    new_values = griddata(points, values, (lon_new2d, lat_new2d), method='cubic')
-    return new_values
+# --- Target high-resolution grid 1000x1000 ---
+Nx2, Ny2 = 1000, 1000
+x2 = np.linspace(0, 1, Nx2)
+y2 = np.linspace(0, 1, Ny2)
+xx2, yy2 = np.meshgrid(x2, y2)
+grid_points = np.column_stack((xx2.ravel(), yy2.ravel()))
 
-# --- Interpolate all variables to 100x100 ---
-T100 = interp_2d(T)
-u100 = interp_2d(u)
-v100 = interp_2d(v)
-R100 = np.zeros_like(T100)  # rainfall starts at zero
+def upscale(var):
+    """
+    Interpolates a 100x100 field to 1000x1000 using cubic interpolation.
+    Falls back to nearest for edge NaNs.
+    """
+    print(f"Upscaling variable of shape {var.shape} ...")
+    interp_values = griddata(points, var.ravel(), grid_points, method='cubic')
+    
+    # Handle NaN edges from cubic interpolation
+    if np.isnan(interp_values).any():
+        print("⚠️ NaNs found, filling with nearest-neighbor interpolation...")
+        interp_nn = griddata(points, var.ravel(), grid_points, method='nearest')
+        interp_values[np.isnan(interp_values)] = interp_nn[np.isnan(interp_values)]
+    
+    return interp_values.reshape(Nx2, Ny2)
 
-# --- Save CSV with 4 columns: T, q=0.01, u, v ---
-csv_data = np.stack([T100, np.full_like(T100, 0.01), u100, v100], axis=-1)
-df = pd.DataFrame(csv_data.reshape(-1, 4), columns=["T","q","u","v"])
-df.to_csv("data/weather_data.csv", index=False)
+# --- Perform upscaling ---
+T2 = upscale(T)
+q2 = upscale(q)
+u2 = upscale(u)
+v2 = upscale(v)
 
-print("✅ CSV saved: data/weather_data.csv (100x100 interpolated)")
+# --- Save to CSV ---
+out = np.stack([T2, q2, u2, v2], axis=-1)
+df_out = pd.DataFrame(out.reshape(-1, 4), columns=["T", "q", "u", "v"])
+df_out.to_csv("data/weather_data_1000x1000.csv", index=False)
+
+print("✅ Upscaled 1000x1000 dataset saved to data/weather_data_1000x1000.csv")
+print(f"Final shape: {Nx2} x {Ny2} grid → {Nx2 * Ny2:,} points")
